@@ -126,7 +126,12 @@ function loadValues() {
             // Display and append the button elements based on the order
             if (result.buttonOrder && result.checkboxStates) {
                 let buttonsAppended = 0
-                result.buttonOrder.forEach((buttonId) => {
+                const buttonOrder = result.buttonOrder.concat(
+                    buttonsData
+                        .map((button) => button.id)
+                        .filter((buttonId) => !result.buttonOrder.includes(buttonId))
+                )
+                buttonOrder.forEach((buttonId) => {
                     const buttonData = buttonsData.find(
                         (button) => button.id === buttonId
                     )
@@ -138,12 +143,12 @@ function loadValues() {
                         )
                         if (buttonElement) {
                             if (
-                                result.checkboxStates[buttonId] &&
+                                result.checkboxStates[buttonId] === true &&
                                 buttonsAppended < result.buttonsInToolbarDiv
                             ) {
                                 toolbarContainer.appendChild(buttonElement)
                                 buttonsAppended++
-                            } else if (result.checkboxStates[buttonId]) {
+                            } else if (result.checkboxStates[buttonId] === true) {
                                 menuContainer.appendChild(buttonElement)
                             } else {
                                 availableContainer.appendChild(buttonElement)
@@ -347,7 +352,8 @@ const buttonsData = [
     { id: 'openWithButton', label: 'Open with' },
     { id: 'copyLinkButton', label: 'Copy link' },
     { id: 'addTopSiteButton', label: 'Add to Top Sites' },
-    { id: 'shareButton', label: 'Share URL' }
+    { id: 'shareButton', label: 'Share URL' },
+    { id: 'findInPageButton', label: 'Find in page' }
 ]
 
 function updateButtonIcon(buttonData, iconTheme, defaultPosition) {

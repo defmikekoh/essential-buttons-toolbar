@@ -38,6 +38,353 @@ const buttonsToDisable = [
     'closeOtherTabsButton'
 ]
 
+let findPanelHost
+let findPanelInput
+let findHighlightStyle
+let findSearchTimer
+let revealedFindMatch
+let findViewportBeforeFocus
+let findMatches = []
+let activeFindMatch = -1
+const findHighlightName = 'essential-toolbar-find'
+
+function clearFindHighlights() {
+    if (globalThis.CSS?.highlights) {
+        CSS.highlights.delete(findHighlightName)
+        CSS.highlights.delete(`${findHighlightName}-active`)
+    }
+    findMatches = []
+    activeFindMatch = -1
+    revealedFindMatch = undefined
+}
+
+function closeFindPanel() {
+    if (!findPanelHost) return
+    if (findSearchTimer !== undefined) clearTimeout(findSearchTimer)
+    findSearchTimer = undefined
+    findViewportBeforeFocus = undefined
+    clearFindHighlights()
+    findPanelHost?.remove()
+    findPanelHost = null
+    findPanelInput = null
+    findHighlightStyle?.remove()
+    findHighlightStyle = null
+    scheduleToolbarGeometryUpdate()
+}
+
+function getFindMatchRect(range) {
+    if (!range) return
+    return Array.from(range.getClientRects()).find((rect) =>
+        rect.width > 0 && rect.height > 0
+    )
+}
+
+function positionFindPanel(matchRect = getFindMatchRect(revealedFindMatch)) {
+    const { offsetTop, offsetLeft, width, height } = getViewportMetrics()
+    const inset = 8
+    const toolbar = toolbarIframe?.getBoundingClientRect()
+    let top = offsetTop
+    let bottom = offsetTop + height
+    let left = offsetLeft
+    let right = offsetLeft + width
+    if (
+        toolbar?.height > 0 && toolbar.width > 0 &&
+        toolbar.top < bottom && toolbar.bottom > top &&
+        toolbar.left < right && toolbar.right > left
+    ) {
+        if (currentPosition === 'top') top = Math.max(top, toolbar.bottom)
+        if (currentPosition === 'bottom') bottom = Math.min(bottom, toolbar.top)
+        if (currentPosition === 'left') left = Math.max(left, toolbar.right)
+        if (currentPosition === 'right') right = Math.min(right, toolbar.left)
+    }
+    if (top >= bottom) {
+        top = offsetTop
+        bottom = offsetTop + height
+    }
+    if (right - left <= 2 * inset) {
+        left = offsetLeft
+        right = offsetLeft + width
+    }
+
+    setImportantStyle(findPanelHost, 'left', `${left + inset}px`)
+    setImportantStyle(findPanelHost, 'width', `${Math.min(380, Math.max(0, right - left - 2 * inset))}px`)
+    setImportantStyle(findPanelHost, 'max-height', `${Math.max(0, bottom - top - 2 * inset)}px`)
+    const panelHeight = findPanelHost.getBoundingClientRect().height
+    const page = document.scrollingElement
+    const scrollRemaining = page
+        ? Math.max(0, page.scrollHeight - page.clientHeight - window.scrollY)
+        : 0
+    const panelTop = bottom - panelHeight - inset
+    // Move to the top only if the match cannot scroll above the bottom panel.
+    if (
+        matchRect &&
+        panelTop >= top + matchRect.height + inset &&
+        matchRect.bottom - scrollRemaining > panelTop
+    ) {
+        setImportantStyle(findPanelHost, 'top', `${top + inset}px`)
+        top += panelHeight + inset
+    } else {
+        setImportantStyle(findPanelHost, 'top', `${panelTop}px`)
+        bottom = panelTop
+    }
+    return { top, bottom, left, right }
+}
+
+function revealFindMatch(range) {
+    revealedFindMatch = range
+    const rect = getFindMatchRect(range)
+    if (!rect) return
+    const { top, bottom, left, right } = positionFindPanel(rect)
+    if (top >= bottom) return
+
+    const topGap = rect.top - top
+    const bottomGap = bottom - rect.bottom
+    const leftGap = rect.left - left
+    const rightGap = right - rect.right
+    const dy = topGap < 0 || bottomGap < 0 ? (topGap - bottomGap) / 2 : 0
+    const dx = leftGap < 0 || rightGap < 0 ? (leftGap - rightGap) / 2 : 0
+    if (dx || dy) window.scrollBy({ left: dx, top: dy, behavior: 'instant' })
+}
+
+function openFindPanel() {
+    if (findPanelHost?.isConnected) {
+        findPanelInput?.focus({ preventScroll: true })
+        return
+    }
+    if (findPanelHost) closeFindPanel()
+    findPanelHost = document.createElement('div')
+    findPanelHost.id = 'essential-toolbar-find-panel'
+    protectInjectedElement(findPanelHost, 'block')
+    setImportantStyle(findPanelHost, 'top', '8px')
+    const root = findPanelHost.attachShadow({ mode: 'closed' })
+    findHighlightStyle = document.createElement('style')
+    findHighlightStyle.textContent = `::highlight(${findHighlightName}){background:#ffdf00;color:#111}::highlight(${findHighlightName}-active){background:#ff7a00;color:#111}`
+    ;(document.head || document.documentElement).appendChild(findHighlightStyle)
+    // Layout adapted from the search and options panes in Brandon Richardson’s
+    // {find+}: https://github.com/brandon1024/find/tree/288053b/popup (GPL-3.0).
+    root.innerHTML = `
+        <style>
+            :host {
+                color-scheme: light dark;
+                font: 14px system-ui, sans-serif;
+                color: CanvasText;
+                overflow: auto;
+                border-radius: 10px;
+                box-shadow: 0 3px 18px #0006;
+            }
+            * { box-sizing: border-box }
+            section {
+                background: Canvas;
+                border: 1px solid GrayText;
+                border-radius: 10px;
+                padding: 8px;
+            }
+            .row, .options {
+                display: flex;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 4px;
+                margin-top: 4px;
+            }
+            .query {
+                width: 100%;
+                min-height: 44px;
+                padding: 8px;
+                color: FieldText;
+                background: Field;
+                border: 1px solid GrayText;
+                border-radius: 6px;
+                font: 16px system-ui, sans-serif;
+            }
+            button {
+                min-width: 44px;
+                min-height: 44px;
+                padding: 4px 8px;
+                border: 1px solid transparent;
+                border-radius: 6px;
+                color: ButtonText;
+                background: ButtonFace;
+                font: inherit;
+            }
+            button:disabled { opacity: .45 }
+            button[aria-expanded=true] { border-color: Highlight }
+            label { display: flex; align-items: center; min-height: 44px; padding-right: 6px }
+            [hidden] { display: none }
+            .count { flex: 1; min-width: 4em; font-size: 12px }
+            .error { margin: 4px 0 0; overflow-wrap: anywhere }
+        </style>
+        <section role="search" aria-label="Find in page">
+            <input class="query" type="text" placeholder="Find in page"
+                aria-label="Find in page" autocomplete="off" spellcheck="false"
+                autocapitalize="off" enterkeyhint="search">
+            <div class="row">
+                <span class="count" role="status"></span>
+                <button type="button" data-prev aria-label="Previous match" disabled>↑</button>
+                <button type="button" data-next aria-label="Next match" disabled>↓</button>
+                <button type="button" data-options aria-expanded="false"
+                    aria-controls="find-options">Options</button>
+                <button type="button" data-close aria-label="Close find panel">×</button>
+            </div>
+            <div class="options" id="find-options" hidden>
+                <label><input type="checkbox" data-regex>Regex</label>
+                <label><input type="checkbox" data-case>Match case</label>
+                <label><input type="checkbox" data-word>Whole word</label>
+                <button type="button" data-clear>Clear</button>
+            </div>
+            <p class="error" role="alert" hidden></p>
+        </section>
+    `
+    document.documentElement.appendChild(findPanelHost)
+    const input = root.querySelector('.query')
+    findPanelInput = input
+    const count = root.querySelector('.count')
+    const errorMessage = root.querySelector('.error')
+    const previous = root.querySelector('[data-prev]')
+    const next = root.querySelector('[data-next]')
+    const options = root.querySelector('[data-options]')
+    const optionsPanel = root.querySelector('.options')
+    const toggles = Array.from(optionsPanel.querySelectorAll('input'))
+    const [regexToggle, caseToggle, wordToggle] = toggles
+
+    function paintActive() {
+        const match = findMatches[activeFindMatch]
+        if (globalThis.Highlight && globalThis.CSS?.highlights) {
+            CSS.highlights.delete(`${findHighlightName}-active`)
+            if (match) {
+                const highlight = new Highlight(match)
+                highlight.priority = 1
+                CSS.highlights.set(`${findHighlightName}-active`, highlight)
+            }
+        }
+        count.textContent = findMatches.length
+            ? `${activeFindMatch + 1} of ${findMatches.length}`
+            : input.value ? '0 matches' : ''
+        previous.disabled = next.disabled = !findMatches.length
+    }
+    function runSearch() {
+        clearFindHighlights()
+        clearTimeout(findSearchTimer)
+        findSearchTimer = undefined
+        if (!findPanelHost?.isConnected) return
+        errorMessage.hidden = true
+        input.removeAttribute('aria-invalid')
+        const query = input.value
+        if (!query || !document.body) {
+            paintActive()
+            positionFindPanel()
+            return
+        }
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+            acceptNode(node) {
+                const parent = node.parentElement
+                return parent && !parent.closest('script,style,noscript,textarea,input,select,option,[contenteditable=true],#essential-toolbar-find-panel') && node.nodeValue.trim()
+                    ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT
+            }
+        })
+        const segments = []
+        let text = ''
+        while (walker.nextNode() && text.length < 250000) {
+            const node = walker.currentNode
+            const start = text.length
+            text += node.nodeValue
+            segments.push({ node, start, end: text.length })
+            text += ' '
+        }
+        try {
+            let source = query
+            let flags = 'gu'
+            if (regexToggle.checked && query.startsWith('/') && query.lastIndexOf('/') > 0) {
+                const slash = query.lastIndexOf('/')
+                source = query.slice(1, slash)
+                flags = [...new Set((query.slice(slash + 1) + 'g' + (caseToggle.checked ? '' : 'i') + 'u'))].join('')
+            } else if (regexToggle.checked) {
+                flags += caseToggle.checked ? '' : 'i'
+            } else {
+                source = source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+                flags += caseToggle.checked ? '' : 'i'
+            }
+            if (wordToggle.checked) source = `\\b(?:${source})\\b`
+            // Reject common nested-quantifier patterns that can stall a page's JavaScript thread.
+            if (regexToggle.checked && /\([^)]*[+*][^)]*\)[+*{]/.test(source)) throw new Error('Nested quantifiers can make a page unresponsive')
+            const regex = new RegExp(source, flags)
+            let match
+            while ((match = regex.exec(text)) && findMatches.length < 1000) {
+                if (!match[0].length) { regex.lastIndex++; continue }
+                const start = segments.find((item) => item.start <= match.index && item.end > match.index)
+                const end = segments.find((item) => item.start < match.index + match[0].length && item.end >= match.index + match[0].length)
+                if (start && end) {
+                    const range = document.createRange()
+                    range.setStart(start.node, match.index - start.start)
+                    range.setEnd(end.node, match.index + match[0].length - end.start)
+                    if (
+                        getFindMatchRect(range) &&
+                        getComputedStyle(start.node.parentElement).visibility === 'visible'
+                    ) {
+                        findMatches.push(range)
+                    }
+                }
+            }
+            if (globalThis.Highlight && globalThis.CSS?.highlights) {
+                CSS.highlights.set(findHighlightName, new Highlight(...findMatches))
+            }
+            activeFindMatch = findMatches.length ? 0 : -1
+            paintActive()
+            positionFindPanel()
+        } catch (error) {
+            count.textContent = ''
+            previous.disabled = next.disabled = true
+            errorMessage.textContent = error.message
+            errorMessage.hidden = false
+            input.setAttribute('aria-invalid', 'true')
+            positionFindPanel()
+        }
+    }
+
+    function navigate(direction) {
+        if (findSearchTimer !== undefined) runSearch()
+        if (!findMatches.length) return
+        if (revealedFindMatch || direction < 0) {
+            activeFindMatch = (activeFindMatch + direction + findMatches.length) % findMatches.length
+        }
+        paintActive()
+        revealFindMatch(findMatches[activeFindMatch])
+    }
+
+    input.addEventListener('focus', () => {
+        findViewportBeforeFocus ??= getViewportMetrics()
+    })
+    input.addEventListener('input', () => {
+        clearTimeout(findSearchTimer)
+        findSearchTimer = setTimeout(runSearch, 120)
+    })
+    toggles.forEach((toggle) => toggle.addEventListener('change', runSearch))
+    previous.addEventListener('click', () => navigate(-1))
+    next.addEventListener('click', () => navigate(1))
+    options.addEventListener('click', () => {
+        optionsPanel.hidden = !optionsPanel.hidden
+        options.setAttribute('aria-expanded', String(!optionsPanel.hidden))
+        positionFindPanel()
+    })
+    root.querySelector('[data-clear]').addEventListener('click', () => {
+        input.value = ''
+        runSearch()
+        input.focus({ preventScroll: true })
+    })
+    root.querySelector('[data-close]').addEventListener('click', closeFindPanel)
+    root.addEventListener('keydown', (event) => {
+        if (event.isComposing) return
+        if (event.key === 'Escape') {
+            event.preventDefault()
+            closeFindPanel()
+        } else if (event.key === 'Enter' && event.target === input) {
+            event.preventDefault()
+            navigate(event.shiftKey ? -1 : 1)
+        }
+    })
+    positionFindPanel()
+    input.focus({ preventScroll: true })
+}
+
 function getViewportMetrics() {
     const vv = window.visualViewport
     const width = vv?.width > 0 ? vv.width : window.innerWidth || document.documentElement.clientWidth
@@ -308,6 +655,15 @@ function updateMoveToolbarIcon(button) {
 function updateToolbarGeometry() {
     if (iframeHidden ? !unhideIcon : !toolbarIframe) return
     const metrics = getViewportMetrics()
+    // Keep the bottom toolbar at its normal edge while the find keyboard covers it.
+    const beforeFocus = findViewportBeforeFocus
+    const findKeyboardOpen = currentPosition === 'bottom' &&
+        beforeFocus?.scale === metrics.scale &&
+        Math.abs(beforeFocus.width - metrics.width) < 2 &&
+        (beforeFocus.height - metrics.height) * metrics.scale > 100
+    const toolbarViewport = findKeyboardOpen
+        ? { ...metrics, height: beforeFocus.height }
+        : metrics
     const toolbarThickness = calculateToolbarThickness()
     const requestedGap = Number(settings.topBottomMargin)
     const edgeGap =
@@ -340,7 +696,7 @@ function updateToolbarGeometry() {
     }
 
     const rect = toolbarGeometry.calculateRect({
-        viewport: metrics,
+        viewport: toolbarViewport,
         position: currentPosition,
         thickness: toolbarThickness,
         lengthPercent: settings.toolbarWidth,
@@ -444,6 +800,12 @@ function flashButton(button) {
 }
 
 const buttonElements = {
+    findInPageButton: {
+        behavior: function () {
+            flashButton(this)
+            openFindPanel()
+        }
+    },
     homeButton: {
         behavior: function () {
             window.stop()
@@ -959,6 +1321,10 @@ function findScrollableElement() {
 //
 function handleScroll() {
     let currentScrollPos = window.scrollY
+    if (findPanelHost?.isConnected) {
+        prevScrollPos = currentScrollPos
+        return
+    }
     if (!isThrottled) {
         isThrottled = true
         setTimeout(function () {
@@ -984,6 +1350,10 @@ function handleTouchStart(event) {
 
 function handleTouchMove(event) {
     let currentTouchY = event.touches[0].clientY
+    if (findPanelHost?.isConnected) {
+        prevTouchY = currentTouchY
+        return
+    }
     if (!isThrottled) {
         isThrottled = true
         setTimeout(function () {
@@ -1033,6 +1403,7 @@ function scheduleToolbarGeometryUpdate() {
     viewportUpdateFrame = window.requestAnimationFrame(() => {
         viewportUpdateFrame = null
         updateToolbarGeometry()
+        if (findPanelHost?.isConnected) positionFindPanel()
     })
 }
 
@@ -1065,6 +1436,7 @@ function removeViewportListeners() {
 }
 
 function removeToolbar() {
+    closeFindPanel()
     toolbarPresenceObserver?.disconnect()
     bodyObserver?.disconnect()
     bodyObserver = null

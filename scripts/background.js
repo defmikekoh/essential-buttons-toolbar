@@ -32,6 +32,7 @@ const defaultVariables = {
     buttonsInToolbarDiv: 6,
     buttonOrder: [
         'homeButton',
+        'findInPageButton',
         'duplicateTabButton',
         'hideButton',
         'closeTabButton',
@@ -57,6 +58,7 @@ const defaultVariables = {
     ],
     checkboxStates: {
         homeButton: true,
+        findInPageButton: true,
         duplicateTabButton: true,
         hideButton: true,
         closeTabButton: true,
